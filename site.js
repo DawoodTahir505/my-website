@@ -257,8 +257,8 @@
       lastFrame = now;
       x += (targetX - x) * 0.065;
       y += (targetY - y) * 0.065;
-      figure.style.setProperty("--px", (x * 4).toFixed(2) + "px");
-      figure.style.setProperty("--py", (y * 3).toFixed(2) + "px");
+      figure.style.setProperty("--px", (x * 0.75).toFixed(2) + "px");
+      figure.style.setProperty("--py", (y * 0.5).toFixed(2) + "px");
       paint();
     }
     frame = requestAnimationFrame(draw);
@@ -302,4 +302,116 @@
   document.addEventListener("visibilitychange", run);
   sizeStage();
   setMotion(enabled);
+})();
+
+// Move the portrait and the complete heading in sync without affecting pointer motion.
+(() => {
+  const figure = document.querySelector("#home .figure");
+  const photo = figure?.querySelector("img");
+  const heading = document.querySelector("#home #name");
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+  const canPlay = () => !reduce.matches && !document.hidden && scrollY < 24 &&
+    document.documentElement.dataset.motion !== "off" && (!location.hash || location.hash === "#home");
+  if (!photo || !heading || !figure.animate || !canPlay()) return;
+
+  const reveals = [figure, heading].map(element => element.animate([
+    { opacity: 0, translate: "0 -7px" },
+    { opacity: 1, translate: "0 0px" },
+  ], { duration: 1800, easing: "cubic-bezier(.28,.42,.28,1)" }));
+
+  const stop = () => reveals.forEach(motion => motion.cancel());
+  reduce.addEventListener("change", stop);
+  document.addEventListener("visibilitychange", stop);
+  let timeout;
+  const cleanUp = () => {
+    clearTimeout(timeout);
+    reduce.removeEventListener("change", stop);
+    document.removeEventListener("visibilitychange", stop);
+  };
+  Promise.allSettled(reveals.map(motion => motion.finished)).then(cleanUp);
+
+  // Hold both at their first frame until the photo is ready, with a static fallback.
+  if (!photo.complete && photo.decode) {
+    reveals.forEach(motion => motion.pause());
+    timeout = setTimeout(stop, 1800);
+    photo.decode().then(() => {
+      clearTimeout(timeout);
+      if (reveals.some(motion => motion.playState === "idle")) return;
+      if (canPlay()) reveals.forEach(motion => motion.play());
+      else stop();
+    }, stop);
+  }
+})();
+
+// Supporting entrances use independent translate/scale so centering and hover transforms survive.
+(() => {
+  if (!Element.prototype.animate) return;
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  const root = document.documentElement;
+  const enabled = () => !reduced.matches && root.dataset.motion !== "off" && !document.hidden;
+  const active = new Map();
+  const easeOut = "cubic-bezier(.22,.62,.24,1)";
+
+  function enter(node, start, duration, delay = 0) {
+    if (!node || !enabled() || node.contains(document.activeElement)) return;
+    const motion = node.animate([
+      { opacity: .12, ...start },
+      { opacity: 1, translate: "0px 0px", scale: 1 }
+    ], { duration, delay, easing: easeOut, fill: "backwards" });
+    active.set(node, motion);
+    const clear = () => active.delete(node);
+    motion.finished.then(clear, clear);
+  }
+
+  // Keep all controls accessible during the reveal, including fast keyboard navigation.
+  function finishTarget(event) {
+    for (const [node, motion] of active) {
+      if (node.contains(event.target)) motion.cancel();
+    }
+  }
+  function cancelIfHidden() {
+    if (!enabled()) for (const motion of active.values()) motion.cancel();
+  }
+  document.addEventListener("focusin", finishTarget);
+  document.addEventListener("pointerdown", finishTarget, { passive: true });
+  document.addEventListener("visibilitychange", cancelIfHidden);
+  reduced.addEventListener("change", cancelIfHidden);
+
+  if (scrollY < 24 && (!location.hash || location.hash === "#home")) {
+    const intro = (selector, start, duration, delay) =>
+      enter(document.querySelector(selector), start, duration, delay);
+    intro(".site-nav", { translate: "0 -9px", opacity: .56 }, 800, 0);
+    intro(".hero-meta", { translate: "0 -7px" }, 900, 120);
+    intro(".hero-copy p", { translate: "0 10px" }, 1050, 320);
+    intro(".hero-copy .actions", { translate: "0 12px", scale: .97 }, 920, 450);
+    intro(".hero-base", { translate: "0 9px" }, 940, 530);
+  }
+
+  if (!("IntersectionObserver" in window)) return;
+  // Only animate elements once. Offscreen content stays fully available without JS.
+  const groups = [
+    [".bio-heading, .skill-intro, .section-head, #training-heading, .closing",
+      { translate: "-16px 0" }, 950, 0],
+    [".bio-content p, .footer-line", { translate: "0 14px" }, 850, 65],
+    [".toolkit li", { translate: "0 10px", scale: .95 }, 680, 35],
+    [".projects > .card", { translate: "0 22px", scale: .96 }, 960, 85],
+    [".cert-list > li", { translate: "0 16px", scale: .97 }, 880, 85],
+    ["#contact-form", { translate: "0 16px" }, 950, 0]
+  ];
+  const observer = new IntersectionObserver(entries => {
+    const order = new Map();
+    for (const { target, isIntersecting, boundingClientRect } of entries) {
+      if (!isIntersecting) continue;
+      observer.unobserve(target);
+      if (boundingClientRect.bottom < innerHeight * .12) continue;
+      const [, start, duration, step] = groups.find(([selector]) => target.matches(selector));
+      const parent = target.parentElement;
+      const index = order.get(parent) || 0;
+      order.set(parent, index + 1);
+      enter(target, start, duration, Math.min(step * index, 240));
+    }
+  });
+  for (const [selector] of groups) {
+    document.querySelectorAll(selector).forEach(node => observer.observe(node));
+  }
 })();
